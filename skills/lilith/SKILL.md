@@ -38,6 +38,7 @@ Cleanup runs only when asked.
 | guides/stacks/firebase.md + checks/firebase_check.md | stack has Firebase |
 | guides/stacks/stripe.md | stack has Stripe or Payments |
 | guides/stacks/ai.md | stack has AI API |
+| guides/stacks/telegram.md | stack has Telegram (bot or Mini App) |
 | guides/cleanup-code.md | cleanup of code |
 | guides/cleanup-ui.md | UI and copy cleanup (it routes to guides/ui/*) |
 | templates/report.md | writing the report |

@@ -154,6 +154,53 @@ def check_history(root, failures):
         failures.append("history: key printed unmasked")
 
 
+# Telegram bot + Mini App (grammY + Vite) and an aiogram bot, written the way AI tools write them.
+TG_BAD = {
+    "package.json": json.dumps({"dependencies": {"grammy": "1", "@telegram-apps/sdk": "2", "vite": "5"}}),
+    "package-lock.json": "{}",
+    ".gitignore": ".env\n",
+    "requirements.txt": "aiogram==3.28.2\n",
+    "bot/index.ts": "import { Bot, webhookCallback } from 'grammy';\napp.use('/tg', webhookCallback(bot, 'express'));\n",
+    "bot/main.py": "SimpleRequestHandler(dispatcher=dp, bot=bot).register(app, path='/webhook')\n",
+    "src/api.ts": "export const send = (t) => fetch(`https://api.telegram.org/bot${TOKEN}/sendMessage`, { method: 'POST' });\n",
+    "src/Shop.tsx": "export function Buy(){ WebApp.openInvoice(url, (status) => { if (status === 'paid') fetch('/api/grant', { method: 'POST' }) }) }\n",
+    "server/auth.ts": "export function me(req){ const initData = req.headers['x-init-data']; const p = new URLSearchParams(initData); return JSON.parse(p.get('user')) }\n",
+    "server/pay.ts": "bot.on('message:successful_payment', async (ctx) => { await db.user.update({ where: { tgId: ctx.from.id }, data: { premium: true } }) });\n",
+    "server/files.ts": "export const link = (path) => ({ url: `https://api.telegram.org/file/bot${process.env.BOT_TOKEN}/${path}` });\n",
+}
+TG_CLEAN = {
+    "package.json": json.dumps({"dependencies": {"grammy": "1"}}),
+    "package-lock.json": "{}",
+    ".gitignore": ".env\n",
+    "requirements.txt": "aiogram==3.28.2\n",
+    "bot/index.ts": "app.use('/tg', webhookCallback(bot, 'express', { secretToken: process.env.WEBHOOK_SECRET }));\n",
+    "bot/main.py": "SimpleRequestHandler(dispatcher=dp, bot=bot, secret_token=SECRET).register(app, path='/webhook')\n",
+    "server/auth.ts": "export function me(req){ const initData = req.headers['x-init-data']; const s = createHmac('sha256', 'WebAppData').update(token).digest(); if (old(p.get('auth_date'))) return null; }\n",
+    "server/pay.ts": "bot.on('message:successful_payment', async (ctx) => { await db.payment.create({ data: { chargeId: ctx.message.successful_payment.telegram_payment_charge_id } }) });\n",
+}
+
+
+def check_telegram(failures):
+    """Telegram stack is named; webhook secrets, initData, token in the browser, Stars delivery are leads."""
+    with tempfile.TemporaryDirectory() as root:
+        write_app(root, TG_BAD)
+        data = run_json(root)
+        f = data["findings"]
+        if "Telegram" not in data["stack"]:
+            failures.append(f"telegram: stack does not name Telegram: {data['stack']}")
+        for check, sev, text in [("S4", "high", "bot/index.ts"), ("S4", "high", "bot/main.py"),
+                                 ("S2", "critical", "src/api.ts"), ("S7", "medium", "Shop.tsx"),
+                                 ("S6", "high", "server/auth.ts"), ("S16", "medium", "server/pay.ts"),
+                                 ("S2", "medium", "server/files.ts")]:
+            if not any(x["check"] == check and x["severity"] == sev and text in x["file"] for x in f):
+                failures.append(f"telegram: expected {check} {sev} '{text}'")
+    with tempfile.TemporaryDirectory() as root:
+        write_app(root, TG_CLEAN)
+        serious = [x for x in run(root) if x["severity"] in ("critical", "high", "medium")]
+        if serious:
+            failures.append("telegram clean: unexpected leads " + json.dumps(serious))
+
+
 def write_app(root, files, commit=True):
     for rel, content in files.items():
         p = os.path.join(root, rel)
@@ -267,6 +314,7 @@ def main():
         if serious:
             failures.append("clean app: unexpected leads " + json.dumps(serious))
     check_ignored_app(failures)
+    check_telegram(failures)
     if failures:
         print("FAIL\n" + "\n".join(failures))
         sys.exit(1)

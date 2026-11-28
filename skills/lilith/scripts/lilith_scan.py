@@ -231,6 +231,27 @@ AGENT_CONFIGS = (".mcp.json", "mcp.json", ".cursor/mcp.json", ".vscode/mcp.json"
 CONFIG_LITERAL_RX = re.compile(
     r"(?i)\"([A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|DSN|DATABASE_URL|CONNECTION_STRING)[A-Za-z0-9_]*)\"\s*:\s*\"([^\"\s]{12,})\""
 )
+# Telegram bots and Mini Apps (stacks/telegram.md)
+TG_NODE_DEPS = ("grammy", "telegraf", "node-telegram-bot-api", "@telegram-apps/sdk", "@telegram-apps/sdk-react",
+                "@telegram-apps/init-data-node", "@tma.js/sdk", "@twa-dev/sdk", "@vkruglikov/react-telegram-web-app")
+TG_PY_DEPS_RX = re.compile(r"(?im)^[\s\"']*(?:aiogram|python-telegram-bot|pytelegrambotapi|telebot|telethon|pyrogram)\b")
+TG_API_IN_CODE_RX = re.compile(r"api\.telegram\.org/(file/)?bot")
+TG_WEBHOOK_HANDLERS = (
+    (re.compile(r"SimpleRequestHandler\s*\("), "secret_token"),       # aiogram
+    (re.compile(r"webhookCallback\s*\("), "secretToken"),             # grammY, Telegraf
+    (re.compile(r"\blaunch\s*\(\s*\{\s*webhook\b"), "secretToken"),   # Telegraf
+    (re.compile(r"\bset_?[wW]ebhook\s*\("), "secret_token"),          # raw Bot API calls
+)
+TG_SECRET_HEADER_RX = re.compile(r"(?i)x-telegram-bot-api-secret-token")
+TG_INIT_DATA_RX = re.compile(r"\binitData\b|tgWebAppData|['\"`]tma ")
+TG_INIT_PARSE_RX = re.compile(r"URLSearchParams\s*\(|\bparse_qsl?\s*\(|\.get\(\s*['\"]user['\"]\s*\)|\[['\"]user['\"]\]")
+TG_DOWNLOAD_CALL_RX = re.compile(r"(?:fetch|get|request|download\w*|urlopen|open)\s*\(\s*f?[`'\"]?$")
+TG_INIT_VERIFY_RX = re.compile(r"(?i)WebAppData|createHmac|\bhmac\b|safe_parse_webapp_init_data|check_webapp_signature|"
+                               r"\bvalidate\s*\(|\bisValid\s*\(|verifyInitData|validateInitData")
+TG_PAID_CLIENT_RX = re.compile(r"openInvoice\s*\([\s\S]{0,300}?['\"]paid['\"]")
+TG_SUCCESS_PAYMENT_RX = re.compile(r"successful_payment|successfulPayment")
+TG_PAYMENT_HINT_RX = re.compile(r"successful_payment|successfulPayment|pre_checkout|preCheckout|PreCheckout|sendInvoice|createInvoiceLink|send_invoice|create_invoice_link")
+
 # S1: keys deleted from the code but left in git history
 HISTORY_MAX_COMMITS = 1000
 HISTORY_MAX_BYTES = 40_000_000
@@ -482,6 +503,20 @@ def is_client_file(rel, text, project):
     return False
 
 
+def workspace_manifests(root: str) -> List[str]:
+    """Dependency manifests at the root and one folder down (monorepos: apps/*, packages/*, backend/...)."""
+    names = ("package.json", "requirements.txt", "pyproject.toml", "Pipfile")
+    dirs = [root]
+    for top in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        sub = os.path.join(root, top)
+        if top in SKIP_DIRS or top.startswith(".") or not os.path.isdir(sub):
+            continue
+        dirs.append(sub)
+        if top in ("apps", "packages", "services"):
+            dirs += [os.path.join(sub, d) for d in sorted(os.listdir(sub)) if os.path.isdir(os.path.join(sub, d))]
+    return [os.path.join(d, n) for d in dirs for n in names if os.path.isfile(os.path.join(d, n))]
+
+
 def detect_project(root):
     info = {"stack": [], "spa": False}
     pkg = read(os.path.join(root, "package.json"))
@@ -519,6 +554,9 @@ def detect_project(root):
         info["stack"].append("Charts")
     if has("@lemonsqueezy/lemonsqueezy.js", "@paddle/paddle-js", "@paddle/paddle-node-sdk"): info["stack"].append("Payments")
     if has("next-auth", "@auth/core", "better-auth", "lucia"): info["stack"].append("Auth library")
+    manifests = "".join(read(path) or "" for path in workspace_manifests(root))
+    if has(*TG_NODE_DEPS) or TG_PY_DEPS_RX.search(manifests) or any(f'"{d}"' in manifests for d in TG_NODE_DEPS):
+        info["stack"].append("Telegram")
     if os.path.exists(os.path.join(root, "vercel.json")): info["stack"].append("Vercel")
     if os.path.exists(os.path.join(root, "netlify.toml")): info["stack"].append("Netlify")
     if os.path.exists(os.path.join(root, "Dockerfile")) or os.path.exists(os.path.join(root, "docker-compose.yml")): info["stack"].append("Docker")
@@ -574,6 +612,39 @@ def scan_server_code(rel, text, add):
             "reset token / code made with a non-crypto random: use crypto.randomBytes / secrets, store it hashed, expire it")
 
 
+def scan_telegram(rel: str, text: str, client: bool, add) -> None:
+    """Telegram leads: token in the browser, webhook without a secret, unverified initData, Stars delivery."""
+    m = TG_API_IN_CODE_RX.search(text)
+    if m and client:
+        add("S2", "critical", rel, line_of(text, m.start()), "Bot API called from browser code: the bot token ships to every visitor")
+    elif m and m.group(1) and not TG_DOWNLOAD_CALL_RX.search(text[max(0, m.start() - 40):m.start()].rstrip("htps:/")):
+        add("S2", "medium", rel, line_of(text, m.start()),
+            "Telegram file link holds the bot token: don't send it to users, download on the server and serve the file")
+    if client:
+        m = TG_PAID_CLIENT_RX.search(text)
+        if m:
+            add("S7", "medium", rel, line_of(text, m.start()),
+                "Mini App reacts to invoice status 'paid': grant the purchase only in the bot's successful_payment handler")
+        return
+    if not TG_SECRET_HEADER_RX.search(text):
+        for rx, option in TG_WEBHOOK_HANDLERS:
+            m = rx.search(text)
+            if m and option not in text[m.start():m.start() + 400]:
+                add("S4", "high", rel, line_of(text, m.start()),
+                    f"Telegram webhook without a secret token: anyone can send fake updates. Set {option} and check X-Telegram-Bot-Api-Secret-Token")
+                break
+    m = TG_INIT_DATA_RX.search(text) if TG_INIT_PARSE_RX.search(text) else None
+    if m and not TG_INIT_VERIFY_RX.search(text):
+        add("S6", "high", rel, line_of(text, m.start()),
+            "Mini App initData read on the server without checking its hash: anyone can claim any Telegram id")
+    elif m and "WebAppData" in text and "auth_date" not in text:
+        add("S6", "info", rel, line_of(text, m.start()), "initData hash checked, but not its age: reject old auth_date")
+    m = TG_SUCCESS_PAYMENT_RX.search(text)
+    if m and "telegram_payment_charge_id" not in text and "telegramPaymentChargeId" not in text:
+        add("S16", "medium", rel, line_of(text, m.start()),
+            "payment handler doesn't save telegram_payment_charge_id: needed for refunds, and to stop double delivery (unique)")
+
+
 def scan_app_doors(rel: str, text: str, client: bool, add) -> None:
     """Leads in any app code: bot admin checks (S4), Mini App identity (S6), API docs (S12), credential changes (S15)."""
     m = BOT_ADMIN_RX.search(text)
@@ -619,6 +690,12 @@ def plan_hints(rel, name, ext, text, is_code, client):
             checks.add("S15")
         if MONEY_HINT_RX.search(text):
             checks.add("S16")
+    if TG_PAYMENT_HINT_RX.search(text):
+        checks.update(("S7", "S16"))
+    if TG_INIT_DATA_RX.search(text) and not client:
+        checks.add("S6")
+    if BOT_ADMIN_RX.search(text) or re.search(r"(?i)(?:Command|command)\(\s*['\"](?:admin|ban|broadcast|stats|users)", text):
+        checks.add("S4")
     if client and (AI_USE_RX.search(text) or "process.env" in text or "import.meta.env" in text):
         checks.add("S2")
     if client and re.search(r"(?i)useSearchParams|searchParams|[?&]success", text) and re.search(r"(?i)\.update\(|\bplan\b|premium|isPro", text):
@@ -835,6 +912,8 @@ def scan(root, max_examples):
             scan_server_code(rel, text, add)
         if not is_test:
             scan_app_doors(rel, text, client, add)
+            if "Telegram" in project["stack"]:
+                scan_telegram(rel, text, client, add)
 
         # S9 sinks
         for rx, label in DANGEROUS_SINKS:
