@@ -83,9 +83,12 @@ Lilith has no account and no server. Your code goes only to the AI agent you alr
 | S9 | Unsafe HTML | `dangerouslySetInnerHTML` with user text |
 | S10 | File uploads | private files in a public bucket |
 | S11 | AI features | secrets in the system prompt, AI tools with too much power |
-| S12 | Debug doors | `/api/seed`, `admin@admin.com` / `admin123` |
-| S13 | Old packages | critical `npm audit` results |
+| S12 | Debug doors | `/api/seed`, `admin@admin.com` / `admin123`, JWT secret `supersecretkey` |
+| S13 | Old or fake packages | critical `npm audit` results, a package the AI made up or a look-alike |
 | S14 | CORS and headers | any site can call your API as the logged-in user |
+| S15 | Account flows | password changed without the old one, reset link that never expires |
+| S16 | Money and race conditions | "get bonus" tapped 20 times gives 20 bonuses, a resent webhook pays twice |
+| S17 | The AI agent and production | real keys in `.mcp.json`, the agent holds the production database password |
 | C1–C8 | Code cleanup | logs, fake data, dead buttons, giant files |
 | U1–U20 | UI and copy | eyebrow labels, fake badges, gradients, "seamless", "elevate" |
 | VPS | Own server | firewall, SSH keys, closed database ports |

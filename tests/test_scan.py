@@ -25,6 +25,7 @@ def fake(prefix, n=40):
 
 
 SERVICE_JWT = "eyJ" + b64({"alg": "HS256"})[3:] + "." + b64({"iss": "supabase", "role": "service_role", "ref": "abcdefghijklmnop"}) + "." + "s1gnatureS1gnatureS1gnature"
+TG_TOKEN = "70412" + "38866:" + "AA" + ("A1b2C3d4E5" * 4)[:33]
 ANON_JWT = "eyJ" + b64({"alg": "HS256"})[3:] + "." + b64({"iss": "supabase", "role": "anon", "ref": "abcdefghijklmnop"}) + "." + "s1gnatureS1gnatureS1gnature"
 
 BAD_APP = {
@@ -54,6 +55,20 @@ BAD_APP = {
     "server/cors.ts": "res.setHeader('Access-Control-Allow-Origin', req.headers.origin);\nres.setHeader('Access-Control-Allow-Credentials', 'true');\n",
     "app/api/pay/route.ts": "export async function POST(req){ const s = await getCurrentUser(); const { amount } = await req.json(); await stripe.checkout.sessions.create({ line_items: [{ price_data: { currency: 'eur', unit_amount: amount,\n product_data: {name:'x'} } }] }) }\n",
     "supabase/migrations/002.sql": "create table public.invoices (id uuid, user_id uuid);\nalter table public.invoices enable row level security;\ncreate policy \"members\" on public.invoices for select to authenticated using (true);\n",
+    # S15-S17 and the extended S1/S4/S6/S8/S12 patterns
+    "bot/admin.py": f"BOT_TOKEN = '{TG_TOKEN}'\nasync def ban(message):\n    if message.chat.id == ADMIN_ID:\n        await do_ban()\n",
+    "server/lib/token.js": "export const sign = (p) => jwt.sign(p, 'supersecretkey');\n",
+    "config/app.yml": "jwt_secret: changeme\n",
+    "server/docs.js": "app.use('/docs', swaggerUi.serve, swaggerUi.setup(spec));\n",
+    "supabase/migrations/003.sql": "create view public.all_invoices as select * from public.invoices;\ncreate function public.add_credits(uid uuid, n int) returns void language sql security definer as $$ update profiles set credits = credits + n where id = uid $$;\n"
+                                   "revoke execute on function public.add_credits from anon;\ncreate policy \"own\" on public.invoices for update using (auth.uid() = user_id);\n",
+    "components/MiniApp.tsx": '"use client";\nconst u = window.Telegram.WebApp.initDataUnsafe.user;\nfetch("/api/me", { method: "POST", body: JSON.stringify({ id: u.id }) });\n',
+    "app/api/bonus/route.ts": "export async function POST(req){ const user = await getUser(); await db.user.update({ where: { id: user.id }, data: { credits: user.credits + 10 } }) }\n",
+    "app/api/payme/webhook/route.ts": "export async function POST(req){ verifySignature(req); const e = await req.json(); await db.user.update({ where: { id: e.userId }, data: { balance: { increment: e.amount } } }) }\n",
+    "app/api/reset/route.ts": "export async function POST(req){ const resetToken = Math.random().toString(36).slice(2); await sendResetEmail(resetToken) }\n",
+    "app/api/send-code/route.ts": "export async function POST(req){ const { phone } = await req.json(); await eskiz.send(phone, code) }\n",
+    ".cursor/mcp.json": json.dumps({"mcpServers": {"db": {"command": "npx", "args": ["-y", "pg-mcp", "postgres://admin:" + "Pr0dPassw0rd" + "@db.prod.internal:5432/app"],
+                                                         "env": {"SUPABASE_ACCESS_TOKEN": fake("sbp_", 40)}}}}),
 }
 
 CLEAN_APP = {
@@ -70,6 +85,17 @@ CLEAN_APP = {
     "app/api/admin/plan/route.ts": "export async function POST(req){ const a = await requireAdmin(); await supabaseAdmin.from('profiles').update({ plan: 'pro' }).eq('id', a.id) }\n",
     "middleware.ts": "const ALLOWED_ORIGINS = ['https://app.example.org'];\nif (ALLOWED_ORIGINS.includes(origin)) { res.headers.set('Access-Control-Allow-Origin', origin); res.headers.set('Access-Control-Allow-Credentials', 'true') }\n",
     "supabase/migrations/002.sql": "create table public.contact (id uuid, email text);\nalter table public.contact enable row level security;\ncreate policy \"send\" on public.contact for insert to anon with check (true);\n",
+    "supabase/migrations/003.sql": "create view public.my_notes with (security_invoker = true) as select * from public.notes;\ncreate function public.my_count() returns int language sql security definer set search_path = '' as $$ select count(*) from public.notes where user_id = auth.uid() $$;\n",
+    ".mcp.json": json.dumps({"mcpServers": {"supabase": {"command": "npx", "args": ["-y", "@supabase/mcp-server-supabase"],
+                                                         "env": {"SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}"}}}}),
+    "app/api/use-credit/route.ts": "export async function POST(req){ const { data: { user } } = await supabase.auth.getUser(); if(!user) return new Response('no',{status:401}); await prisma.profile.updateMany({ where: { id: user.id, credits: { gte: 1 } }, data: { credits: { decrement: 1 } } }) }\n",
+    "app/api/stripe/webhook/route.ts": "export async function POST(req){ const event = stripe.webhooks.constructEvent(await req.text(), sig, secret); await db.payment.create({ data: { providerPaymentId: event.id } }); await db.user.update({ where: { id: uid }, data: { credits: { increment: 10 } } }) }\n",
+    "bot/admin.py": "async def ban(message):\n    if message.from_user.id in ADMIN_IDS:\n        await do_ban()\n",
+    # look-alikes that must stay quiet (review regressions)
+    "server/game.js": "export function hit(p){ p.points += 1; p.stars += 1; return p.save() }\n",
+    "server/nlp.py": "import random\ntokens = random.choice(vocab)\n",
+    ".claude/settings.json": json.dumps({"apiKeyHelper": "~/.claude/get-key.sh", "env": {"TOKEN_URL": "https://auth.example.org/token"}}),
+    "public/assets/env-settings-prod.js": "export const mode = 'prod';\n",
 }
 
 
@@ -112,6 +138,20 @@ def check_ignored_app(failures):
         brief = subprocess.run([sys.executable, SCANNER, root], capture_output=True, text=True, check=True).stdout
         if "Skipped (gitignored): scratch/" not in brief:
             failures.append("ignored app: brief output does not list skipped folders")
+
+
+def check_history(root, failures):
+    """A key committed and then deleted is still found in git history, masked, as S1 high."""
+    key = fake("sk-" + "ant-", 40)
+    path = os.path.join(root, "lib", "old.ts")
+    write_app(root, {"lib/old.ts": f"const k = '{key}';\n"})
+    os.remove(path)
+    write_app(root, {}, commit=True)
+    leads = run(root)
+    if not any(x["check"] == "S1" and x["severity"] == "high" and "git history" in x["note"] and x["file"] == "lib/old.ts" for x in leads):
+        failures.append("history: deleted key in an old commit not reported")
+    if key in json.dumps(leads):
+        failures.append("history: key printed unmasked")
 
 
 def write_app(root, files, commit=True):
@@ -171,6 +211,20 @@ def main():
             ("S14", "high", "cors.ts"),                  # reflected origin + credentials
             ("S6", "high", "api/pay"),                   # amount from the request
             ("S3", "medium", "every logged-in user"),    # select to authenticated using (true)
+            ("S1", "critical", "Telegram bot token"),
+            ("S4", "medium", "admin.py"),                # admin check on chat.id
+            ("S12", "critical", "token.js"),             # jwt.sign with a default secret
+            ("S12", "critical", "app.yml"),              # jwt_secret: changeme
+            ("S12", "info", "docs.js"),                  # Swagger UI served
+            ("S3", "medium", "all_invoices"),            # view without security_invoker
+            ("S4", "medium", "add_credits"),             # security definer function, no auth check
+            ("S6", "medium", "MiniApp.tsx"),             # initDataUnsafe sent to the server
+            ("S16", "high", "api/bonus"),                # read-modify-write of credits
+            ("S16", "medium", "payme"),                  # webhook adds balance, no payment id kept
+            ("S15", "medium", "api/reset"),              # reset token from Math.random
+            ("S8", "medium", "send-code"),               # SMS sending without a limit
+            ("S17", "critical", ".cursor/mcp.json"),     # literal token in a committed MCP config
+            ("S17", "critical", "database"),             # database URL with password in an MCP config
         ]
         for check, sev, text in expect:
             if not has(check, sev, text):
@@ -192,6 +246,13 @@ def main():
         brief = subprocess.run([sys.executable, SCANNER, bad], capture_output=True, text=True, check=True).stdout
         if "Read plan" not in brief or "console.log/debugger in" not in brief or "\n\n" in brief:
             failures.append("brief output: missing read plan, grouped cleanup, or has blank lines")
+        if any(x["check"] == "S4" and x["file"] == "app/api/send-code/route.ts" for x in f):
+            failures.append("bad app: send-code is public by design, not an S4 lead")
+        if any(x["check"] == "S1" and x["file"] == ".cursor/mcp.json" for x in f):
+            failures.append("bad app: MCP config secrets belong to S17, not repeated as S1")
+        if "Pr0dPassw0rd" in json.dumps(f) or TG_TOKEN in json.dumps(f):
+            failures.append("bad app: secret printed unmasked (MCP / Telegram)")
+        check_history(bad, failures)
         # anon key must not be flagged as a secret
         if any("supabase.ts" in x["file"] and x["check"] == "S1" for x in f):
             failures.append("bad app: anon key wrongly flagged")

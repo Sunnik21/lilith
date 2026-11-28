@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from typing import Iterator, List, Set, Tuple
 
 SKIP_DIRS = {
@@ -51,9 +52,13 @@ CHECK_TITLES = {
     "S8": "Endpoints to check for rate limits",
     "S9": "Unsafe HTML / code execution",
     "S10": "Storage / upload to check",
+    "S11": "AI features",
     "S12": "Debug / test doors",
     "S13": "Packages",
     "S14": "CORS / headers",
+    "S15": "Account flows to check",
+    "S16": "Money / race conditions",
+    "S17": "AI agent configs and production",
     "C1": "Leftover logs and debugger",
     "C2": "Fake / placeholder data",
     "C3": "TODOs and empty handlers",
@@ -81,9 +86,12 @@ SECRET_PATTERNS = [
     ("Groq key", r"\bgsk_[A-Za-z0-9]{40,}", "critical"),
     ("Hugging Face token", r"\bhf_[A-Za-z0-9]{30,}", "high"),
     ("Replicate token", r"\br8_[A-Za-z0-9]{30,}", "critical"),
+    ("Telegram bot token", r"\b\d{8,10}:AA[A-Za-z0-9_\-]{33}(?![A-Za-z0-9_\-])", "critical"),
 ]
 SECRET_RX = [(name, re.compile(rx), sev) for name, rx, sev in SECRET_PATTERNS]
 JWT_RX = re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")
+FAKE_VALUE_RX = re.compile(r"^(?:123456|000000)\d*:|@(?:localhost|127\.0\.0\.1|0\.0\.0\.0|host\.docker\.internal)\b")  # sample bot tokens, local databases
+BUILD_ASSET_RX = re.compile(r"(?:^|/)assets/[^/]+-(?=[A-Za-z0-9_\-]{8}\.)(?=[^.]*\d)(?=[^.]*[A-Za-z])[A-Za-z0-9_\-]{8}\.(?:js|mjs|css)$")  # bundler output: name-<8-char hash>.js
 PLACEHOLDER_RX = re.compile(r"(?i)(x{6,}|your[_\-]?(?:api[_\-]?)?key|example|placeholder|dummy|<[^>]+>|\*{4,}|\.\.\.|changeme|replace[_\-]?me)")
 
 PUBLIC_PREFIX_RX = re.compile(
@@ -153,8 +161,8 @@ DEBUG_ROUTE_RX = re.compile(r"(?i)(?:^|/)(?:debug|seed|test|testing|dev|_dev|adm
 TEST_CRED_RX = re.compile(r"(?i)['\"](?:admin@admin\.com|admin@example\.com|test@test\.com)['\"]|password\s*[:=]\s*['\"](?:password|password123|admin|123456|admin123|test123)['\"]")
 
 TEST_FILE_RX = re.compile(r"(?i)(?:^|/)(?:tests?|__tests__|spec|specs|e2e|cypress|playwright)/|\.(?:test|spec)\.[jt]sx?$")
-AUTH_ENDPOINT_RX = re.compile(r"(?i)sign-?up|sign-?in|log-?in|register|reset-?password|forgot-?password|otp|magic-?link")
-AUTH_ROUTE_STRING_RX = re.compile(r"(?i)\.(?:post|put)\s*\(\s*['\"`][^'\"`]*(?:sign-?up|sign-?in|log-?in|register|reset|forgot|otp|magic-?link)")
+AUTH_ENDPOINT_RX = re.compile(r"(?i)sign-?up|sign-?in|log-?in|register|reset-?password|forgot-?password|otp|magic-?link|send-?code|verify-?code|send-?sms")
+AUTH_ROUTE_STRING_RX = re.compile(r"(?i)\.(?:post|put)\s*\(\s*['\"`][^'\"`]*(?:sign-?up|sign-?in|log-?in|register|reset|forgot|otp|magic-?link|send-?code|verify-?code|send-?sms)")
 FALLBACK_SECRET_RX = re.compile(r"process\.env\.[A-Z0-9_]*(?:SECRET|PRIVATE|PASSWORD|TOKEN|API_KEY)[A-Z0-9_]*\s*(?:\|\||\?\?)\s*['\"`][^'\"`]{6,}['\"`]")
 JWT_DECODE_RX = re.compile(r"\bjwt\.decode\s*\(|\bjwtDecode\s*\(")
 JWT_VERIFY_RX = re.compile(r"\bjwt\.verify\s*\(|\bjwtVerify\s*\(|\bverifyJwt\s*\(")
@@ -178,7 +186,56 @@ AUTH_HINT_RX = re.compile(
 RATELIMIT_HINT_RX = re.compile(r"(?i)ratelimit|rate-limit|rate_limit|limiter|slowDown|throttle")
 WEBHOOK_VERIFY_RX = re.compile(r"constructEvent|constructEventAsync|svix|Webhook\(|verifySignature|createHmac|timingSafeEqual|verifyWebhook|validateEvent|x-signature|signature", re.I)
 AI_USE_RX = re.compile(r"openai|anthropic|generateText|streamText|chat\.completions|messages\.create|groq|gemini|replicate", re.I)
-EMAIL_USE_RX = re.compile(r"resend|sendgrid|nodemailer|postmark|mailgun|twilio", re.I)
+EMAIL_USE_RX = re.compile(r"resend|sendgrid|nodemailer|postmark|mailgun|twilio|eskiz|playmobile|smsc\.|sms\.ru|smsaero|vonage|messagebird|send_?sms|signInWithOtp", re.I)
+
+# S4: database functions and bot admin checks
+SQL_FUNCTION_RX = re.compile(r"(?is)create\s+(?:or\s+replace\s+)?function\s+([\w.\"]+)\s*\(")
+SQL_VIEW_RX = re.compile(r"(?is)create\s+(?:or\s+replace\s+)?view\s+(?:if\s+not\s+exists\s+)?([\w.\"]+)(.{0,200}?)\bas\b")
+SQL_CALLER_CHECK_RX = re.compile(r"(?i)auth\.(?:uid|role|jwt)\s*\(|\bcurrent_user\b|\bsession_user\b")
+BOT_ADMIN_RX = re.compile(
+    r"(?i)(?:chat\.id|chat_id|\.username)\s*(?:===?|!==?|\bnot\s+in\b|\bin\b)\s*[\w.\[\(]*admin|"
+    r"admin\w*\s*(?:===?|!==?)\s*[\w.]*(?:chat\.id|chat_id|\.username)\b|"
+    r"admin\w*\.(?:includes|has)\(\s*[\w.]*(?:chat\.id|chat_id|\.username)\s*\)"
+)
+# S6: Telegram Mini Apps
+INIT_UNSAFE_RX = re.compile(r"\.initDataUnsafe\b")
+SENDS_TO_SERVER_RX = re.compile(r"\bfetch\s*\(|\baxios\b|\.post\s*\(|\.from\(\s*['\"]|\.insert\s*\(")
+# S12: weak signing secrets and API docs
+WEAK_SECRET_VALUES = (r"(?:super-?secret(?:-?key)?|supersecretkey|secret-?key|secret|change-?me|"
+                      r"your[-_]?(?:jwt[-_]?)?secret(?:[-_]?key)?|my-?secret|jwt-?secret|keyboard cat|123456|password)")
+WEAK_SECRET_RX = re.compile(
+    r"(?i)\b(?:jwt|session|auth|cookie|token|signing|app)[_\-]?secret(?:[_\-]?key)?['\"]?\s*[:=]\s*['\"]?" + WEAK_SECRET_VALUES + r"['\"]?(?![\w\-])|"
+    r"\bjwt\.sign\s*\([^()]*?,\s*['\"]" + WEAK_SECRET_VALUES + r"['\"]|"
+    r"\bsecret\s*:\s*['\"]" + WEAK_SECRET_VALUES + r"['\"]"
+)
+SWAGGER_RX = re.compile(r"swaggerUi\.setup\s*\(|SwaggerModule\.setup\s*\(|@fastify/swagger-ui|\bflasgger\b|\bdrf_yasg\b|SpectacularSwaggerView")
+# S15: account flows
+ACCOUNT_FLOW_RX = re.compile(r"(?i)change-?password|update-?password|change-?email|reset-?password|forgot|\b2fa\b|\bmfa\b|totp|verify-?code|invite|sign-?up|register")
+WEAK_TOKEN_RX = re.compile(
+    r"(?i)\b\w*(?:reset|otp|nonce|invite|verif|magic|pin_?code|sms_?code|auth_?code|login_?code)\w*\s*[:=]\s*[^;\n]{0,60}?"
+    r"(?:Math\.random\s*\(|\brandom\.(?:randint|random|choice)\s*\()"
+)
+CHANGE_CREDENTIAL_RX = re.compile(r"auth\.updateUser\(\s*\{\s*(?:password|email)\s*:")
+# S16: money and race conditions
+BALANCE_FIELDS = r"(?:balance|credits?|coins|points|bonus(?:es)?|tokens?_?left|quota|stock|wallet|gems|stars)"
+MONEY_FIELDS = r"(?:balance|credits?|coins|bonus(?:es)?|wallet)"  # `+=` on these is money; points/stars/stock are often counters
+BALANCE_RMW_RX = re.compile(r"(?i)\b(" + BALANCE_FIELDS + r")\s*:\s*[\w.?\[\]'\"]+?\.\1\s*[-+]|\.(" + MONEY_FIELDS + r")\s*[-+]=")
+DB_WRITE_RX = re.compile(r"\.(?:update|updateMany|save|commit|upsert|set)\s*\(|\bUPDATE\s")
+MONEY_HINT_RX = re.compile(r"(?i)\b" + BALANCE_FIELDS + r"\b|reward|referral|promo|claim")
+ADDS_MONEY_RX = re.compile(r"(?i)" + MONEY_FIELDS + r"\s*:\s*\{\s*increment\b|" + MONEY_FIELDS + r"\s*[:=]\s*[^,}\n]*\+|"
+                           + MONEY_FIELDS + r"\s*\+=|add_?credits|add_?balance|top_?up")
+IDEMPOTENCY_RX = re.compile(r"(?i)\bunique\b|upsert\s*\(|on\s+conflict|idempot|event\.id\b|payment_?id|transaction_?id|providerPaymentId")
+# S17: agent and MCP configs
+AGENT_CONFIGS = (".mcp.json", "mcp.json", ".cursor/mcp.json", ".vscode/mcp.json", ".windsurf/mcp.json",
+                 ".gemini/settings.json", ".claude/settings.json", ".claude/settings.local.json")
+CONFIG_LITERAL_RX = re.compile(
+    r"(?i)\"([A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|DSN|DATABASE_URL|CONNECTION_STRING)[A-Za-z0-9_]*)\"\s*:\s*\"([^\"\s]{12,})\""
+)
+# S1: keys deleted from the code but left in git history
+HISTORY_MAX_COMMITS = 1000
+HISTORY_MAX_BYTES = 40_000_000
+HISTORY_SHOWN = 10
+HISTORY_MAX_SECONDS = 20
 
 
 # ------------------------------------------------------------------ helpers
@@ -228,6 +285,133 @@ def git_history_env(root):
     return []
 
 
+def iter_history_lines(root: str) -> Iterator[str]:
+    """Changed lines of recent commits (`git log -p`), capped in commits and bytes. Empty without git."""
+    cmd = ["git", "-C", root, "log", "--all", "-p", "--no-color", "--no-ext-diff", "-U0",
+           f"--max-count={HISTORY_MAX_COMMITS}", "--pretty=format:commit %h", "--", "."]
+    cmd += [f":(exclude,glob)**/{name}" for name in SKIP_FILES]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+    except Exception:
+        return
+    read_bytes, deadline = 0, time.monotonic() + HISTORY_MAX_SECONDS
+    try:
+        for line in proc.stdout:
+            read_bytes += len(line)
+            if read_bytes > HISTORY_MAX_BYTES or time.monotonic() > deadline:
+                break
+            yield line.rstrip("\n")
+    finally:
+        proc.kill()
+        proc.stdout.close()
+        proc.wait()
+
+
+def git_history_secrets(root: str, current_values: Set[str]) -> List[Tuple[str, str, str, str]]:
+    """Keys in old commits that the current scan did not already report: (path, commit, label, value)."""
+    found, seen = [], set(current_values)
+    commit = path = ""
+    for line in iter_history_lines(root):
+        if line.startswith("commit "):
+            commit = line[7:].strip()
+            continue
+        if line.startswith("diff --git "):
+            path = line.rsplit(" b/", 1)[-1]
+            continue
+        if line[:1] not in ("+", "-") or line.startswith(("+++", "---")):
+            continue
+        if os.path.basename(path).lower().startswith(".env") or TEST_FILE_RX.search(path) or path in AGENT_CONFIGS:
+            continue  # env files have their own history lead, examples hold no keys; agent configs are S17
+        for label, rx, _sev in SECRET_RX:
+            for m in rx.finditer(line):
+                val = m.group(0)
+                if val in seen or PLACEHOLDER_RX.search(val) or FAKE_VALUE_RX.search(val):
+                    continue
+                seen.add(val)
+                found.append((path, commit, label, val))
+        if len(found) >= HISTORY_SHOWN:
+            break
+    return found
+
+
+def scan_agent_configs(root: str, tracked, ignored_dirs: Set[str], ignored_files: Set[str], add) -> Set[str]:
+    """S17: keys and database URLs written into agent / MCP configs instead of env vars. Returns the values found."""
+    found = set()
+    for rel in AGENT_CONFIGS:
+        text = read(os.path.join(root, rel))
+        if not text:
+            continue
+        is_tracked = tracked is not None and rel in tracked
+        is_ignored = rel in ignored_files or any(rel.startswith(d + "/") for d in ignored_dirs)
+        severity = "critical" if is_tracked else ("info" if is_ignored else "high")
+        if tracked is None:
+            severity, where = "medium", " (no git here: keep it out of any repo you share)"
+        else:
+            where = " (committed to git)" if is_tracked else (" (gitignored, stays on this machine)" if is_ignored else " (not gitignored: the next commit leaks it)")
+        hits = {}
+        for label, rx, _sev in SECRET_RX:
+            for m in rx.finditer(text):
+                if not PLACEHOLDER_RX.search(m.group(0)):
+                    hits.setdefault(m.group(0), (m.start(), label))
+        for m in CONFIG_LITERAL_RX.finditer(text):
+            val = m.group(2)
+            if "$" in val or "/" in val or "~" in val or PLACEHOLDER_RX.search(val) or any(val in v or v in val for v in hits):
+                continue  # env references, paths and URLs are not secrets (URLs with passwords match SECRET_RX)
+            hits.setdefault(val, (m.start(2), f"value of {m.group(1)}"))
+        for val, (pos, label) in hits.items():
+            found.add(val)
+            note = f"{label} written into the agent config{where}: {mask(val)}. Use ${{ENV_VAR}} instead"
+            if label == "Database URL with password":
+                if FAKE_VALUE_RX.search(val):
+                    add("S17", "info", rel, line_of(text, pos), f"local database URL in the agent config: {mask(val)} (fine for a dev database)")
+                    continue
+                note += "; the agent can reach this database, make sure it is a dev one, not production"
+            add("S17", severity, rel, line_of(text, pos), note)
+    return found
+
+
+def sql_function_body(text: str, start: int, limit: int) -> str:
+    """One CREATE FUNCTION statement: up to the closing dollar quote and `;`, or the next `;` without one."""
+    tag = re.compile(r"\$(\w*)\$").search(text, start, limit)
+    end = limit
+    if tag:
+        close = text.find(tag.group(0), tag.end(), limit)
+        if close != -1:
+            semi = text.find(";", close + len(tag.group(0)), limit)
+            end = semi + 1 if semi != -1 else limit
+    else:
+        semi = text.find(";", start, limit)
+        end = semi + 1 if semi != -1 else limit
+    return text[start:end]
+
+
+def scan_sql_doors(rel: str, text: str, uses_rls: bool, add) -> None:
+    """S3 views that skip RLS, S4 security definer functions callable through the API."""
+    if uses_rls:
+        for m in SQL_VIEW_RX.finditer(text):
+            name = m.group(1)
+            if "security_invoker" in m.group(2).lower():
+                continue
+            short = name.split(".")[-1].strip('"')
+            if re.search(rf"(?is)alter\s+view\s+(?:[\w\"]+\.)?\"?{re.escape(short)}\"?\s+set\s*\(\s*security_invoker", text):
+                continue
+            add("S3", "medium", rel, line_of(text, m.start()),
+                f"view {name} runs with its owner's rights and skips RLS: add with (security_invoker = true) or keep it out of the API")
+    starts = list(SQL_FUNCTION_RX.finditer(text))
+    for i, m in enumerate(starts):
+        body = sql_function_body(text, m.start(), starts[i + 1].start() if i + 1 < len(starts) else len(text))
+        if not re.search(r"(?i)security\s+definer", body) or re.search(r"(?i)returns\s+trigger", body):
+            continue
+        if SQL_CALLER_CHECK_RX.search(body):
+            continue
+        name = m.group(1)
+        short = name.split(".")[-1].strip('"')
+        if re.search(rf"(?is)revoke\s+(?:all|execute)[^;]*function\s+(?:public\.)?\"?{re.escape(short)}\b[^;]*\bfrom\b[^;]*\b(?:public|authenticated)\b", text):
+            continue
+        add("S4", "medium", rel, line_of(text, m.start()),
+            f"security definer function {name} skips RLS and anyone can call it via /rpc: check auth.uid() inside or revoke execute")
+
+
 def is_env_file(name):
     n = name.lower()
     if not (n == ".env" or n.startswith(".env.") or n.endswith(".env")):
@@ -252,6 +436,8 @@ def iter_files(root: str, ignored_dirs: Set[str] = frozenset(), ignored_files: S
             path = os.path.join(dirpath, f)
             ext = os.path.splitext(f)[1].lower()
             if ext not in TEXT_EXT and not is_env_file(f) and f not in ("Dockerfile", ".gitignore"):
+                continue
+            if BUILD_ASSET_RX.search(rel_of(dirpath, f)):
                 continue
             try:
                 if os.path.getsize(path) > MAX_BYTES:
@@ -378,6 +564,39 @@ def scan_server_code(rel, text, add):
         break
     for m in STACK_LEAK_RX.finditer(text):
         add("S12", "medium", rel, line_of(text, m.start()), "stack trace sent in the response: return a generic error, log details on the server")
+    m = BALANCE_RMW_RX.search(text)
+    if m and DB_WRITE_RX.search(text):
+        add("S16", "high", rel, line_of(text, m.start()),
+            "balance read in code, changed and written back: two requests at once both pass, change it in one database statement")
+    m = WEAK_TOKEN_RX.search(text)
+    if m:
+        add("S15", "medium", rel, line_of(text, m.start()),
+            "reset token / code made with a non-crypto random: use crypto.randomBytes / secrets, store it hashed, expire it")
+
+
+def scan_app_doors(rel: str, text: str, client: bool, add) -> None:
+    """Leads in any app code: bot admin checks (S4), Mini App identity (S6), API docs (S12), credential changes (S15)."""
+    m = BOT_ADMIN_RX.search(text)
+    if m:
+        group = "group" in text[m.start():m.end() + 20].lower()
+        add("S4", "info" if group else "medium", rel, line_of(text, m.start()),
+            "admin check on an admin group's chat id: fine if only admins are in that group, else check from_user.id" if group else
+            "admin check on chat id or username: in a group every member passes, usernames change. Check the sender's from_user.id")
+    m = INIT_UNSAFE_RX.search(text)
+    if m and not client and is_server_route(rel, text):
+        add("S6", "high", rel, line_of(text, m.start()),
+            "server reads initDataUnsafe, which nobody signed: verify the raw initData hash with the bot token")
+    elif m and SENDS_TO_SERVER_RX.search(text):
+        add("S6", "medium", rel, line_of(text, m.start()),
+            "Mini App sends initDataUnsafe data to the server: send the raw initData and verify its hash there (fine for display only)")
+    m = SWAGGER_RX.search(text)
+    if m:
+        add("S12", "info", rel, line_of(text, m.start()),
+            "API docs served: hide them in production or put them behind login if they list internal routes")
+    m = CHANGE_CREDENTIAL_RX.search(text)
+    if m:
+        add("S15", "info", rel, line_of(text, m.start()),
+            "password/email change: check the current password is asked (Supabase: Secure password change on)")
 
 
 def plan_hints(rel, name, ext, text, is_code, client):
@@ -396,6 +615,10 @@ def plan_hints(rel, name, ext, text, is_code, client):
             checks.add("S8")
         if DEBUG_ROUTE_RX.search(low):
             checks.add("S12")
+        if ACCOUNT_FLOW_RX.search(low) or ACCOUNT_FLOW_RX.search(text[:2000]):
+            checks.add("S15")
+        if MONEY_HINT_RX.search(text):
+            checks.add("S16")
     if client and (AI_USE_RX.search(text) or "process.env" in text or "import.meta.env" in text):
         checks.add("S2")
     if client and re.search(r"(?i)useSearchParams|searchParams|[?&]success", text) and re.search(r"(?i)\.update\(|\bplan\b|premium|isPro", text):
@@ -470,6 +693,8 @@ def scan(root, max_examples):
                 add("S1", "high", p, 0, "env file was committed in git history (deleted now, keys still in history: rotate them)")
     if project["has_package_json"] and not project["has_lockfile"]:
         add("S13", "info", "package.json", 0, "no lockfile: installs are not reproducible")
+    secret_values = scan_agent_configs(root, tracked, ignored_dirs, ignored_files, add)
+    uses_rls = "Supabase" in project["stack"]
 
     big_files = []
     totals = {"C1": 0, "C3": 0}
@@ -479,6 +704,8 @@ def scan(root, max_examples):
 
     for path in iter_files(root, ignored_dirs, ignored_files):
         rel = os.path.relpath(path, root)
+        if rel.replace(os.sep, "/") in AGENT_CONFIGS:
+            continue  # scanned by scan_agent_configs (S17)
         name = os.path.basename(path)
         ext = os.path.splitext(name)[1].lower()
         text = read(path)
@@ -504,7 +731,7 @@ def scan(root, max_examples):
             for label, rx, sev in SECRET_RX:
                 for m in rx.finditer(text):
                     val = m.group(0)
-                    if PLACEHOLDER_RX.search(val):
+                    if PLACEHOLDER_RX.search(val) or (label == "Telegram bot token" and FAKE_VALUE_RX.search(val)):
                         continue
                     s = sev
                     if is_doc and s == "critical":
@@ -516,6 +743,9 @@ def scan(root, max_examples):
                     note = f"{label}: {mask(val)}"
                     if label == "Google API key":
                         note += " (often a public Firebase/Maps key: check it is restricted in Google Cloud)"
+                    elif label == "Telegram bot token":
+                        note += " (anyone can run your bot and read its chats: @BotFather → /revoke)"
+                    secret_values.add(val)
                     add("S1", s, rel, line_of(text, m.start()), note)
             for m in JWT_RX.finditer(text):
                 if jwt_role(m.group(0)) == "service_role":
@@ -526,6 +756,17 @@ def scan(root, max_examples):
         if is_code:
             for m in FALLBACK_SECRET_RX.finditer(text):
                 add("S1", "high", rel, line_of(text, m.start()), "secret has a hard-coded fallback value: if the env var is missing, this public value is used")
+
+        # S12 weak or default signing secrets
+        low = rel.replace("\\", "/").lower()
+        if not is_example_env and not TEST_FILE_RX.search(low):
+            m = WEAK_SECRET_RX.search(text)
+            if m:
+                untracked_env = is_env and (tracked is None or rel.replace(os.sep, "/") not in tracked)
+                sev = "info" if is_doc or is_data else ("medium" if untracked_env else "critical")
+                note = ("weak or default signing secret: anyone can sign their own login token, generate one with `openssl rand -hex 32`"
+                        if not untracked_env else "weak signing secret in a local env file: production must use a different, random value")
+                add("S12", sev, rel, line_of(text, m.start()), note)
 
         # S2 public-prefixed secret env names
         for m in PUBLIC_PREFIX_RX.finditer(text):
@@ -543,8 +784,8 @@ def scan(root, max_examples):
                     break
 
         # S3 database rules
-        low = rel.replace("\\", "/").lower()
         if ext == ".sql":
+            scan_sql_doors(rel, text, uses_rls or bool(re.search(r"(?i)row\s+level\s+security|auth\.uid", text)), add)
             for m in re.finditer(r"(?is)create\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?\"?(\w+)\"?", text):
                 table = m.group(1)
                 if not re.search(rf"(?is)alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\.)?\"?{re.escape(table)}\"?\s+enable\s+row\s+level\s+security", text):
@@ -579,10 +820,12 @@ def scan(root, max_examples):
             if "webhook" in low or "webhook" in text[:2000].lower():
                 if not WEBHOOK_VERIFY_RX.search(text):
                     add("S7", "critical", rel, 1, "webhook handler with no signature verification found")
+                if ADDS_MONEY_RX.search(text) and not IDEMPOTENCY_RX.search(text):
+                    add("S16", "medium", rel, 1, "webhook adds credits/balance without saving the payment id: a resent webhook pays twice")
             elif writes and not auth_endpoint and not AUTH_HINT_RX.search(text):
                 add("S4", "high", rel, 1, "server route/action changes data, no login check found in this file (check middleware)")
             if (AI_USE_RX.search(text) or EMAIL_USE_RX.search(text) or auth_endpoint) and not RATELIMIT_HINT_RX.search(text):
-                add("S8", "medium", rel, 1, "AI / email / auth endpoint with no rate limit found in this file")
+                add("S8", "medium", rel, 1, "AI / email / SMS / auth endpoint with no rate limit found in this file")
         if DEBUG_ROUTE_RX.search(low) and (is_server_route(rel, text) or "/pages/" in low or "/app/" in low):
             add("S12", "medium", rel, 1, "debug/seed/test route: delete or protect before launch")
         for ln in sorted({line_of(text, m.start()) for m in TEST_CRED_RX.finditer(text)}):
@@ -590,6 +833,8 @@ def scan(root, max_examples):
                 "test credentials in a test file (fine if never used in production)" if is_test else "hard-coded test credentials")
         if not is_test and not client:
             scan_server_code(rel, text, add)
+        if not is_test:
+            scan_app_doors(rel, text, client, add)
 
         # S9 sinks
         for rx, label in DANGEROUS_SINKS:
@@ -642,6 +887,11 @@ def scan(root, max_examples):
     for n_lines, rel in sorted(big_files, reverse=True):
         add("C6", "cleanup", rel, 0, f"{n_lines} lines")
 
+    if tracked is not None:
+        for path, commit, label, val in git_history_secrets(root, secret_values):
+            add("S1", "high", path, 0,
+                f"{label} in git history (commit {commit}): deleting it from the code does not remove it from history, rotate it: {mask(val)}")
+
     for f in findings:
         f["file"] = f["file"].replace(os.sep, "/")
     project["size"] = {"files": n_files, "lines": n_lines_total, "class": size_class(n_files, n_lines_total)}
@@ -655,7 +905,8 @@ def scan(root, max_examples):
 
 ICONS = {"critical": "🔴", "high": "🟠", "medium": "🟡", "cleanup": "⚪", "info": "💡"}
 NOT_COVERED = ("Regex covers only simple forms of S5, S6, S7 (premium unlocked in the browser), S11 and "
-               "per-column Supabase policies: read the plan. S13: run `npm audit --omit=dev`.")
+               "per-column Supabase policies: read the plan. S13: run `npm audit --omit=dev`. "
+               "S15-S17 mostly need reading: account flows, atomic balance updates, which database the agent reaches.")
 CLEANUP_UNITS = {"C1": "console.log/debugger", "C3": "TODO/FIXME or empty handlers"}
 
 

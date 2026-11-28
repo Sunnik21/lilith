@@ -50,8 +50,8 @@ Check: from a new terminal you can still log in. Make sure you know where your p
 
 ## Phase 3. Don't expose what doesn't need to be public (10 min)
 
-- Databases (Postgres 5432, MySQL 3306, Redis 6379, MongoDB 27017) must not be open to the internet. Check: `sudo ss -tulpn` and look for `0.0.0.0:5432` or similar. Bind them to `127.0.0.1` or keep them inside a Docker network.
-- **Docker warning:** `ports: - "5432:5432"` in docker-compose opens the port to the world **and skips ufw**. Use `"127.0.0.1:5432:5432"` or remove the `ports` line if only other containers need it.
+- Databases (Postgres 5432, MySQL 3306, Redis 6379, MongoDB 27017, Elasticsearch 9200) must not be open to the internet. MongoDB, Redis and Elasticsearch often start with **no password at all**: open to the internet means anyone reads, wipes or ransoms the data. Check: `sudo ss -tulpn` and look for `0.0.0.0:27017` or similar. Bind them to `127.0.0.1` or keep them inside a Docker network, and turn on a password anyway (Redis `requirepass`, MongoDB `--auth`, Elasticsearch security on).
+- **Docker warning:** `ports: - "5432:5432"` in docker-compose opens the port to the world **and skips ufw**. Use `"127.0.0.1:5432:5432"` or remove the `ports` line if only other containers need it. Check: `docker ps --format '{{.Names}} {{.Ports}}'` must show no `0.0.0.0:` for a database. From your own computer, `nc -zv SERVER_IP 6379` should fail.
 - Admin panels (Portainer, pgAdmin, Coolify dashboards): protect with a strong password and, ideally, reach them only through a VPN like Tailscale.
 - Keep `.env` files out of the web root and readable only by the app user: `chmod 600 .env`.
 

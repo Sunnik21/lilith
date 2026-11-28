@@ -54,7 +54,8 @@ S7 payments (no payments in this app), server guide (hosted on Vercel)
 
 ## 📋 Only you can do this
 - [ ] Rotate the OpenAI key: platform.openai.com → API keys
-- [ ] Set a monthly spending limit with your AI provider
+- [ ] Set a hard monthly spending limit with your AI provider (and the SMS gateway, if you send codes)
+- [ ] Turn on backups and restore one into a test database once; the coding agent uses only a dev database
 - [ ] Supabase → Advisors → Security Advisor: fix every red item
 - [ ] If "Live database: NOT checked": run `checks/supabase_check.sql` in the SQL Editor (or paste your Firebase rules) and send me the result
 
