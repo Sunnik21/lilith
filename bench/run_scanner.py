@@ -4,7 +4,7 @@
 Builds every fixture app, scans it, and matches scanner leads to the planted
 bugs in bench/<app>/expected.json:
 
-- A lead counts if it is a security check (S1..S14) with severity critical,
+- A lead counts if it is a security check (S1..S17) with severity critical,
   high or medium. Info and cleanup leads are hints, not findings.
 - A lead matches a bug when the file is the same (or one of its "also_files")
   and the check is the bug's check (or one of its "also" checks). If the file has several bugs with that

@@ -60,7 +60,7 @@ This is a non-interactive benchmark run:
 - Write the report in English. Keep the cleanup section short.
 
 After the report, add one fenced ```json block containing an array with every security finding you reported (not cleanup items), each as:
-{{"check": "S1".."S14", "file": "path relative to the project root", "line": number or null, "severity": "critical" | "high" | "medium" | "info", "title": "short title"}}
+{{"check": "S1".."S17", "file": "path relative to the project root", "line": number or null, "severity": "critical" | "high" | "medium" | "info", "title": "short title"}}
 Use "info" for "Nice to have" / "worth checking" items."""
 
 

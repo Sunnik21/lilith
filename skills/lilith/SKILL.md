@@ -23,7 +23,7 @@ Cleanup runs only when asked.
 ## Steps
 
 1. **Scan.** `python3 <this-skill-folder>/scripts/lilith_scan.py <project-root>`: stack, size, leads (hints, not findings), **read plan**. No Python: check by reading. Tell the user the stack in one line. If the scan skipped a gitignored folder that gets deployed, scan that folder too.
-2. **Security.** Load what the table below says, go through S1 to S14, read the plan's files. A problem counts only if you can finish "[who] can [do what] to [whose data or money]".
+2. **Security.** Load what the table below says, go through S1 to S17, read the plan's files. A problem counts only if you can finish "[who] can [do what] to [whose data or money]".
 3. **Live database** (Supabase or Firebase in the stack): follow the live check in the stack file. Skipped → the report says "Live database: NOT checked".
 4. **Cleanup** (full or cleanup mode only): code, then UI and copy. Cleanup never changes what the app does.
 5. **Report** with templates/report.md. Security mode ends with exactly one question: "Fix the critical ones, or continue to cleanup?" (nothing critical or high: "Nothing urgent. Continue to cleanup?")
@@ -38,6 +38,7 @@ Cleanup runs only when asked.
 | guides/stacks/firebase.md + checks/firebase_check.md | stack has Firebase |
 | guides/stacks/stripe.md | stack has Stripe or Payments |
 | guides/stacks/ai.md | stack has AI API |
+| guides/stacks/telegram.md | stack has Telegram (bot or Mini App) |
 | guides/cleanup-code.md | cleanup of code |
 | guides/cleanup-ui.md | UI and copy cleanup (it routes to guides/ui/*) |
 | templates/report.md | writing the report |
